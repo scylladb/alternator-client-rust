@@ -3,3 +3,5 @@
 
 # Python release-helper caches
 __pycache__/
+
+.github/node_modules/

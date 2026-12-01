@@ -43,7 +43,7 @@ def bump_files(root, version, date):
             text = text.replace(f"## [{version}] - {date}\n", f"## [{version}] - {date}\n\n{notes}\n", 1)
     else:
         if not notes:
-            raise ValueError("Add release notes under Unreleased before dispatching a new version.")
+            notes = "- See the generated pull request notes in the GitHub Release."
         text = (text[:unreleased.start()] + f"## [Unreleased]\n\n## [{version}] - {date}\n\n{notes}\n\n"
                 + text[unreleased.end():])
     text, count = re.subn(r"(?m)^\[Unreleased\]: .*$",

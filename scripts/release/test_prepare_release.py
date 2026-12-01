@@ -1,6 +1,9 @@
 """Check release version and changelog updates before creating a commit."""
 
 from pathlib import Path
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -54,13 +57,25 @@ class VersionBumpTests(unittest.TestCase):
                 prepare_release.bump_files(self.root, version, '2026-10-23')
             self.assertEqual(self.files(), before)
 
-    def test_new_version_requires_release_notes(self):
+    def test_new_version_can_use_automatically_generated_release_notes(self):
         file = self.root / 'CHANGELOG.md'
         file.write_text(file.read_text().replace('### Fixed\n\n- Fix retry handling.\n\n', ''))
-        before = self.files()
-        with self.assertRaisesRegex(ValueError, 'release notes'):
-            prepare_release.bump_files(self.root, '1.0.1', '2026-10-23')
-        self.assertEqual(self.files(), before)
+        prepare_release.bump_files(self.root, '1.0.1', '2026-10-23')
+        self.assertIn('## [1.0.1] - 2026-10-23', file.read_text())
+        self.assertIn('generated pull request notes in the GitHub Release', file.read_text())
+
+    def test_preview_edits_files_without_git_or_release_credentials(self):
+        script = Path(__file__).with_name('preview.py').resolve()
+        summary = self.root / 'summary.md'
+        result = subprocess.run([sys.executable, str(script)], cwd=self.root,
+                                env={'PATH': '', 'RELEASE_VERSION': '1.0.1',
+                                     'GITHUB_STEP_SUMMARY': str(summary),
+                                     'PYTHONDONTWRITEBYTECODE': '1'},
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('version = "1.0.1"', (self.root / 'Cargo.toml').read_text())
+        self.assertFalse((self.root / '.git').exists())
+        self.assertIn('No commits, tags, or packages were published', summary.read_text())
 
     def test_lockfile_mismatch_leaves_files_unchanged(self):
         file = self.root / 'Cargo.lock'

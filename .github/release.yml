@@ -1,0 +1,20 @@
+changelog:
+  exclude:
+    labels:
+      - "omit-from-release-notes"
+  categories:
+    - title: "⚠️ Breaking changes"
+      labels:
+        - "breaking"
+    - title: "🚀 New features"
+      labels:
+        - "enhancement"
+    - title: "📖 Documentation"
+      labels:
+        - "documentation"
+    - title: "🐛 Bug fixes"
+      labels:
+        - "bug"
+    - title: Other Changes
+      labels:
+        - "*"
