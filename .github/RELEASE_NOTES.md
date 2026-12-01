@@ -43,3 +43,11 @@ Repository administrators must keep the existing `release` environment's
 reviewer restrictions, signing secrets, crates.io trusted publishing, and
 bootstrap token configuration. This change does not modify repository settings
 or publish any release.
+
+The SemVer gate compares the current public API against the latest non-yanked
+stable published version at or below the current manifest version. It verifies
+the registry archive checksum, keeps that release's historical `Cargo.lock`,
+and generates both rustdoc inputs with `--locked` before running the normal
+`cargo-semver-checks` analysis. This avoids resolving an old release against
+newer SDK traits that its original source cannot implement. Baseline source,
+lockfiles, and published artifacts are never rewritten.

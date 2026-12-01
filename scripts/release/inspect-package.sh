@@ -33,7 +33,7 @@ entries=$(tar -tzf "$crate_file")
 for required in \
     Cargo.toml Cargo.toml.orig Cargo.lock README.md CHANGELOG.md LICENSE Makefile \
     .cargo-heather.toml .cargo_vcs_info.json deny.toml src/lib.rs \
-    scripts/release/inspect-package.sh; do
+    scripts/release/inspect-package.sh scripts/release/semver_check.py; do
     printf '%s\n' "$entries" | grep -Fxq "$root/$required" || {
         echo "packaged crate is missing $required" >&2
         exit 1
@@ -47,7 +47,7 @@ fi
 
 if printf '%s\n' "$entries" | awk -F/ -v root="$root" '
     $1 != root { print; bad = 1; next }
-    $2 == "scripts" && $3 == "release" && $4 == "inspect-package.sh" && NF == 4 { next }
+    $2 == "scripts" && $3 == "release" && $4 ~ /^(inspect-package\.sh|semver_check\.py)$/ && NF == 4 { next }
     $2 ~ /^(\.cargo_vcs_info\.json|\.cargo-heather\.toml|CHANGELOG\.md|Cargo\.lock|Cargo\.toml|Cargo\.toml\.orig|LICENSE|Makefile|README\.md|deny\.toml|examples|src|tests)$/ { next }
     { print; bad = 1 }
     END { exit bad ? 0 : 1 }
