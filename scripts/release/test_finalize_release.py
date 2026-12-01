@@ -66,7 +66,9 @@ if command == 'git':
 elif command == 'gh':
     if args[0] == 'api':
         endpoint = args[-1]
-        if '/releases?' in endpoint:
+        if endpoint.endswith('/generate-notes'):
+            print(json.dumps({'body': state.get('generated_notes', '## Bug fixes\n\n* Fix (#1)')}))
+        elif '/releases?' in endpoint:
             print(json.dumps([[state['release']] if state['release'] else []]))
         elif '/releases/assets/' in endpoint and 'DELETE' in args:
             asset = asset_by_id(endpoint.rsplit('/', 1)[-1])
@@ -202,14 +204,31 @@ printf 'state=%s\n' "$RELEASE_TEST_REGISTRY" >>"$GITHUB_OUTPUT"
         self.prepare()
         state = self.state()
         self.assertTrue(state['release']['draft'])
-        self.assertEqual(len(state['release']['assets']), 10)
+        self.assertEqual(len(state['release']['assets']), 12)
         self.assertEqual(state['release']['target_commitish'], COMMIT)
         self.assertNotIn(FINAL_TAG, state['tags'])
-        self.assertEqual(sum(c[0] == 'curl' for c in state['calls']), 10)
+        self.assertEqual(sum(c[0] == 'curl' for c in state['calls']), 12)
         self.assertFalse(any(c[:3] == ['gh', 'release', 'edit'] for c in state['calls']))
         self.prepare()  # Retry must reuse every asset and signature.
         self.assertEqual(sum(c[:3] == ['gh', 'release', 'upload']
-                             for c in self.state()['calls']), 10)
+                             for c in self.state()['calls']), 12)
+
+    def test_generated_notes_checkpoint_survives_label_changes_and_rejects_body_edits(self):
+        self.prepare()
+        state = self.state()
+        original = state['release']['body']
+        self.assertIn('## Merged pull requests', original)
+        self.assertIn('Fix (#1)', original)
+        state['generated_notes'] = 'Changed labels and PR set'
+        self.update_state(state)
+        self.prepare()
+        self.assertEqual(self.state()['release']['body'], original)
+        state = self.state()
+        state['release']['body'] += '\nUnreviewed changes'
+        self.update_state(state)
+        result = self.run_phase('prepare')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('differs from checkpointed', result.stderr)
 
     def test_corrupt_draft_download_blocks_preparation(self):
         result = self.run_phase('prepare', corrupt='alternator-client-1.0.1.crate')

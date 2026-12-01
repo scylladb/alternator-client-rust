@@ -118,6 +118,14 @@ if [[ "$release_count" -eq 0 ]]; then
         exit 1
     }
     bash "$script_dir/check-release-blockers.sh"
+    # Generate once while the draft is first created. The draft body and signed
+    # release-notes.md asset checkpoint it across label changes and reruns.
+    generated_notes=$(mktemp)
+    gh api --method POST -f "tag_name=$final_tag" -f "target_commitish=$commit_sha" \
+        "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+        | jq -er '.body | select(type == "string")' >"$generated_notes"
+    printf '\n## Merged pull requests\n\n' >>"$notes_file"
+    cat "$generated_notes" >>"$notes_file"
     # A draft may name a future tag. Create the signed final tag only after
     # crates.io serves the tested bytes, immediately before publishing.
     gh release create "$final_tag" --repo "$GITHUB_REPOSITORY" --target "$commit_sha" --draft \
@@ -133,19 +141,42 @@ fi
 release_body=$(mktemp)
 jq '.[0]' "$release_list" >"$release_body"
 release_id=$(jq -er '.id' "$release_body")
+# Existing bodies are the run's notes checkpoint, not regenerated from mutable
+# PR labels. They must retain the immutable candidate's native changelog prefix.
+if [[ "$release_count" -gt 0 ]]; then
+    checkpoint=$(mktemp)
+    jq -ej '.body | select(type == "string")' "$release_body" >"$checkpoint"
+    python3 - "$notes_file" "$checkpoint" <<'PYNOTES'
+from pathlib import Path
+import sys
+native, checkpoint = (Path(p).read_text().rstrip() for p in sys.argv[1:])
+if not checkpoint.startswith(native + '\n') or not checkpoint[len(native):].lstrip('\n').startswith('## Merged pull requests\n'):
+    sys.exit('Existing release notes differ from the candidate changelog prefix.')
+PYNOTES
+    cp "$checkpoint" "$notes_file"
+fi
 
 # Keep candidate bytes and the four-file candidate contract unchanged. Recover
 # existing signatures before signing so an interrupted draft can be resumed.
 release_assets=$(mktemp -d)
 cp "$candidate_dir/"* "$release_assets/"
 cp "$evidence_file" "$release_assets/test-evidence.json"
-for asset in "$crate_file.asc" SHA256SUMS.asc "$sbom_file.asc" release-manifest.json.asc test-evidence.json.asc; do
+cp "$notes_file" "$release_assets/release-notes.md"
+if jq -e '.assets[] | select(.name == "release-notes.md" and .state == "uploaded")' "$release_body" >/dev/null; then
+    checkpoint_dir=$(mktemp -d)
+    gh release download "$final_tag" --repo "$GITHUB_REPOSITORY" --pattern release-notes.md --dir "$checkpoint_dir"
+    cmp -s "$checkpoint_dir/release-notes.md" "$release_assets/release-notes.md" || {
+        echo 'existing release body differs from checkpointed release-notes.md' >&2
+        exit 1
+    }
+fi
+for asset in "$crate_file.asc" SHA256SUMS.asc "$sbom_file.asc" release-manifest.json.asc test-evidence.json.asc release-notes.md.asc; do
     if jq -e --arg name "$asset" '.assets[] | select(.name == $name and .state == "uploaded")' "$release_body" >/dev/null; then
         gh release download "$final_tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$release_assets"
     fi
 done
 if [[ "$phase" == publish ]]; then
-    for signature in "$crate_file.asc" SHA256SUMS.asc "$sbom_file.asc" release-manifest.json.asc test-evidence.json.asc; do
+    for signature in "$crate_file.asc" SHA256SUMS.asc "$sbom_file.asc" release-manifest.json.asc test-evidence.json.asc release-notes.md.asc; do
         [[ -f "$release_assets/$signature" ]] || {
             echo "verified draft signature is missing: $signature" >&2
             exit 1
@@ -154,10 +185,10 @@ if [[ "$phase" == publish ]]; then
 fi
 python3 "$script_dir/signing.py" sign-files \
     "$release_assets/$crate_file" "$release_assets/SHA256SUMS" \
-    "$release_assets/$sbom_file" "$release_assets/release-manifest.json" "$release_assets/test-evidence.json"
+    "$release_assets/$sbom_file" "$release_assets/release-manifest.json" "$release_assets/test-evidence.json" "$release_assets/release-notes.md"
 
-assets=("$crate_file" SHA256SUMS "$sbom_file" release-manifest.json test-evidence.json
-        "$crate_file.asc" SHA256SUMS.asc "$sbom_file.asc" release-manifest.json.asc test-evidence.json.asc)
+assets=("$crate_file" SHA256SUMS "$sbom_file" release-manifest.json test-evidence.json release-notes.md
+        "$crate_file.asc" SHA256SUMS.asc "$sbom_file.asc" release-manifest.json.asc test-evidence.json.asc release-notes.md.asc)
 expected_names=$(printf '%s\n' "${assets[@]}" | LC_ALL=C sort)
 
 if jq -e '.draft == false' "$release_body" >/dev/null; then
@@ -180,6 +211,7 @@ if jq -e '.draft == false' "$release_body" >/dev/null; then
     for asset in "${assets[@]}"; do
         source_file="$candidate_dir/$asset"
         [[ "$asset" == test-evidence.json ]] && source_file=$evidence_file
+        [[ "$asset" == release-notes.md ]] && source_file="$release_assets/$asset"
         [[ "$asset" == *.asc ]] && source_file="$release_assets/$asset"
         [[ -f "$verify_dir/$asset" ]] && cmp -s "$source_file" "$verify_dir/$asset" || {
             echo "published release asset $asset is missing or differs" >&2
@@ -207,7 +239,7 @@ if ! git rev-parse -q --verify "refs/tags/$final_tag" >/dev/null; then
     }
 fi
 [[ "$actual_notes" == "$expected_notes" ]] || {
-    echo "existing draft release notes differ from CHANGELOG.md" >&2
+    echo "existing draft release notes differ from the checkpoint" >&2
     exit 1
 }
 
@@ -223,6 +255,7 @@ unexpected_names=$(comm -23 \
 for asset in "${assets[@]}"; do
     source_file="$candidate_dir/$asset"
     [[ "$asset" == test-evidence.json ]] && source_file=$evidence_file
+    [[ "$asset" == release-notes.md ]] && source_file="$release_assets/$asset"
     [[ "$asset" == *.asc ]] && source_file="$release_assets/$asset"
     asset_id=$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .id' "$release_body")
     if [[ -n "$asset_id" ]]; then
@@ -278,6 +311,7 @@ jq -e '[.assets[].state] | all(. == "uploaded")' "$release_body" >/dev/null || {
 for asset in "${assets[@]}"; do
     source_file="$candidate_dir/$asset"
     [[ "$asset" == test-evidence.json ]] && source_file=$evidence_file
+    [[ "$asset" == release-notes.md ]] && source_file="$release_assets/$asset"
     [[ "$asset" == *.asc ]] && source_file="$release_assets/$asset"
     asset_id=$(jq -er --arg name "$asset" '.assets[] | select(.name == $name) | .id' "$release_body")
     uploaded_file=$(mktemp)
@@ -339,6 +373,7 @@ for attempt in $(seq 1 12); do
         for asset in "${assets[@]}"; do
             source_file="$candidate_dir/$asset"
             [[ "$asset" == test-evidence.json ]] && source_file=$evidence_file
+            [[ "$asset" == release-notes.md ]] && source_file="$release_assets/$asset"
             [[ "$asset" == *.asc ]] && source_file="$release_assets/$asset"
             [[ -f "$verify_dir/$asset" ]] && cmp -s "$source_file" "$verify_dir/$asset" || {
                 echo "immutable release asset $asset is missing or differs" >&2

@@ -29,7 +29,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_preparation_needs_no_release_credentials_or_writes(self):
         prepare = self.jobs['preflight']
-        self.assertEqual(prepare['needs'], 'verify_source')
+        self.assertEqual(set(prepare['needs']), {'select_version', 'verify_source'})
         scripts = '\n'.join(s.get('run', '') for s in prepare['steps'])
         self.assertLess(scripts.index('prepare_release.py'), scripts.index('preflight.sh'))
         self.assertLess(scripts.index('preflight.sh'), scripts.index('allocate-rc.sh'))
@@ -53,7 +53,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('final_gate', self.jobs['publish']['needs'])
         self.assertIn('evidence', self.jobs['publish']['needs'])
         self.assertEqual(set(self.jobs['final_gate']['needs']),
-                         {'portable_gate', 'static_release_gate', 'scylla_gate', 'evidence'})
+                         {'select_version', 'portable_gate', 'static_release_gate', 'scylla_gate', 'evidence'})
         self.assertNotIn('if', self.jobs['publish'])
         scripts = '\n'.join(s.get('run', '') for s in self.jobs['publish']['steps'])
         self.assertLess(scripts.index('repackage-and-compare.sh'), scripts.index('publish-and-verify.sh'))
@@ -68,6 +68,43 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertLess(evidence, draft)
         self.assertLess(draft, auth)
         self.assertEqual(steps[draft]['if'], "${{ steps.registry.outputs.state == 'absent' }}")
+
+
+class DispatchParityTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[2]
+
+    def load(self, name):
+        return yaml.safe_load((self.root / '.github/workflows' / name).read_text())
+
+    def test_operator_inputs_use_consistent_release_version(self):
+        for name, verb in [('release.yml', 'release'), ('release-dry-run.yml', 'preview')]:
+            workflow = self.load(name)
+            dispatch = workflow.get('on', workflow.get(True))['workflow_dispatch']
+            self.assertEqual(dispatch['inputs'], {'release-version': {
+                'description': f'Version to {verb}, e.g. v1.1.0; leave empty for the next patch',
+                'required': False, 'type': 'string', 'default': ''}})
+            self.assertEqual(workflow['concurrency'], {'group': 'repository-release', 'cancel-in-progress': False})
+
+    def test_dry_run_has_no_writes_credentials_or_protected_environment(self):
+        workflow = self.load('release-dry-run.yml')
+        self.assertEqual(workflow['permissions'], {'contents': 'read'})
+        text = json.dumps(workflow)
+        self.assertNotIn('secrets.', text)
+        self.assertNotIn('environment', text)
+        self.assertNotIn('write', text)
+        scripts = '\n'.join(s.get('run', '') for s in workflow['jobs']['preview']['steps'])
+        self.assertIn('cargo publish --dry-run --locked --allow-dirty', scripts)
+        self.assertIn('preview.py', scripts)
+        self.assertNotIn('prepare_release.py', scripts)
+        self.assertEqual(workflow['jobs']['validation']['uses'], './.github/workflows/ci.yml')
+
+    def test_every_version_consumer_uses_selector_output(self):
+        for name, job in self.load('release.yml')['jobs'].items():
+            if name in ('select_version', 'verify_source'):
+                continue
+            self.assertIn('select_version', job['needs'])
+            self.assertEqual(job['env']['RELEASE_VERSION'], '${{ needs.select_version.outputs.version }}')
 
 
 if __name__ == '__main__':

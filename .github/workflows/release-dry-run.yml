@@ -1,0 +1,58 @@
+name: Release dry run
+
+on:
+  workflow_dispatch:
+    inputs:
+      release-version:
+        description: 'Version to preview, e.g. v1.1.0; leave empty for the next patch'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repository-release
+  cancel-in-progress: false
+
+jobs:
+  validation:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+
+  preview:
+    needs: validation
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      RELEASE_VERSION: ${{ inputs.release-version }}
+      RUST_VERSION: 1.94.1
+    steps:
+      - name: Checkout preview source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Configure preview logs
+        run: echo "RELEASE_LOG_DIR=$RUNNER_TEMP/release-logs" >> "$GITHUB_ENV"
+      - name: Select release version
+        run: python3 scripts/release/capture.py version python3 scripts/release/select_version.py
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          rustup default "$RUST_VERSION"
+      - name: Prepare unsigned release preview
+        run: python3 scripts/release/capture.py prepare python3 scripts/release/preview.py
+      - name: Validate package publication without uploading
+        run: python3 scripts/release/capture.py validation cargo publish --dry-run --locked --allow-dirty
+      - name: Upload sanitized preview logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: preview-logs
+          path: ${{ runner.temp }}/release-logs/
+          if-no-files-found: ignore

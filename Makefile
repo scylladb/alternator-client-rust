@@ -249,7 +249,7 @@ semver-check:
 				echo "Sparse index returned no valid records for $$package_name" >&2; \
 				exit 1; \
 			fi; \
-			$(CARGO) semver-checks check-release \
+			python3 scripts/release/semver_check.py "$$index_file" "$$package_name" "$(CARGO)" \
 			;; \
 		404) \
 			echo "Skipping semver check: $$package_name has no published crates.io records" \

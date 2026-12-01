@@ -1,0 +1,8 @@
+{
+  "name": "alternator-client-rust-release-automation",
+  "private": true,
+  "dependencies": {
+    "js-yaml": "5.5.0",
+    "minimatch": "11.0.10"
+  }
+}

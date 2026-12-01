@@ -53,6 +53,8 @@ pub(crate) struct AlternatorExtensions {
 /// bundles, so this driver makes the choice once, for the version it is tested
 /// against, rather than passing it on to callers. Retry, timeout and HTTP
 /// client settings stay individually configurable on the builder.
+// Keep the reviewed retry and transport defaults when upgrading SDK dependencies.
+#[allow(deprecated)]
 pub(crate) const ALTERNATOR_BEHAVIOR_VERSION: fn() -> aws_sdk_dynamodb::config::BehaviorVersion =
     aws_sdk_dynamodb::config::BehaviorVersion::v2026_01_12;
 

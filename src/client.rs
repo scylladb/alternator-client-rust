@@ -984,9 +984,42 @@ impl AlternatorClient {
     {
         self.dynamodb_client.update_time_to_live()
     }
+
+    /// Constructs a fluent builder for the DynamoDB `CancelBulkOperation` operation.
+    pub fn cancel_bulk_operation(&self) -> aws_sdk_dynamodb::operation::cancel_bulk_operation::builders::CancelBulkOperationFluentBuilder{
+        self.dynamodb_client.cancel_bulk_operation()
+    }
+
+    /// Constructs a fluent builder for the DynamoDB `DescribeBulkOperation` operation.
+    pub fn describe_bulk_operation(&self) -> aws_sdk_dynamodb::operation::describe_bulk_operation::builders::DescribeBulkOperationFluentBuilder{
+        self.dynamodb_client.describe_bulk_operation()
+    }
+
+    /// Constructs a fluent builder for the DynamoDB `ListBulkOperations` operation.
+    pub fn list_bulk_operations(
+        &self,
+    ) -> aws_sdk_dynamodb::operation::list_bulk_operations::builders::ListBulkOperationsFluentBuilder
+    {
+        self.dynamodb_client.list_bulk_operations()
+    }
+
+    /// Constructs a fluent builder for the DynamoDB `StartBulkPutItems` operation.
+    pub fn start_bulk_put_items(
+        &self,
+    ) -> aws_sdk_dynamodb::operation::start_bulk_put_items::builders::StartBulkPutItemsFluentBuilder
+    {
+        self.dynamodb_client.start_bulk_put_items()
+    }
 }
 
 impl aws_sdk_dynamodb::client::Waiters for AlternatorClient {
+    fn wait_until_bulk_operation_completed(
+        &self,
+    ) -> aws_sdk_dynamodb::waiters::bulk_operation_completed::BulkOperationCompletedFluentBuilder
+    {
+        self.dynamodb_client.wait_until_bulk_operation_completed()
+    }
+
     fn wait_until_contributor_insights_enabled(&self) -> aws_sdk_dynamodb::waiters::contributor_insights_enabled::ContributorInsightsEnabledFluentBuilder{
         self.dynamodb_client
             .wait_until_contributor_insights_enabled()

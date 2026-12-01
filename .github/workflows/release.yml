@@ -3,19 +3,20 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: Final package version (X.Y.Z)
-        required: true
+      release-version:
+        description: 'Version to release, e.g. v1.1.0; leave empty for the next patch'
+        required: false
         type: string
+        default: ''
 
 concurrency:
-  group: release-${{ inputs.version }}
+  group: repository-release
   cancel-in-progress: false
 
 env:
+  PYTHONDONTWRITEBYTECODE: '1'
   CARGO_TERM_COLOR: always
   PACKAGE_NAME: alternator-client
-  RELEASE_VERSION: ${{ inputs.version }}
   RUST_VERSION: 1.94.1
   RUSTDOC_TOOLCHAIN: nightly-2026-06-23
   CCM_COMMIT: f9e8f8c221f76251318c61ba8a0ce6acec860f6d
@@ -24,8 +25,43 @@ env:
   CARGO_DENY_VERSION: 0.20.2
   CARGO_SEMVER_CHECKS_VERSION: 0.50.0
 
+permissions:
+  contents: read
+
 jobs:
+  select_version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select release version
+        id: version
+        env:
+          RELEASE_VERSION: ${{ inputs.release-version }}
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" select_version-01 bash -euo pipefail <<'RELEASE_SCRIPT'
+          python3 scripts/release/select_version.py
+          RELEASE_SCRIPT
+      - name: Upload sanitized release logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-logs-select_version-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-logs/
+          if-no-files-found: ignore
+
   verify_source:
+    needs: select_version
     name: Verify source before release preparation
     if: ${{ github.ref == 'refs/heads/main' }}
     permissions:
@@ -33,8 +69,10 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   preflight:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Prepare candidate without release credentials
-    needs: verify_source
+    needs: [select_version, verify_source]
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -51,39 +89,75 @@ jobs:
       - name: Check out the dispatch commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Install Rust ${{ env.RUST_VERSION }}
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" preflight-01 bash -euo pipefail <<'RELEASE_SCRIPT'
           rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
           rustup default "$RUST_VERSION"
+          RELEASE_SCRIPT
       - name: Load reviewed release policy
         id: policy
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" preflight-02 bash -euo pipefail <<'RELEASE_SCRIPT'
           echo "portable_matrix=$(bash scripts/release/release-policy.sh portable-matrix)" >>"$GITHUB_OUTPUT"
           echo "scylla_matrix=$(bash scripts/release/release-policy.sh scylla-matrix)" >>"$GITHUB_OUTPUT"
+          RELEASE_SCRIPT
       - name: Record fixed workflow creation time
         id: timestamp
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" preflight-03 bash -euo pipefail <<'RELEASE_SCRIPT'
           release_timestamp=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
           echo "release_timestamp=$release_timestamp" >>"$GITHUB_OUTPUT"
+          RELEASE_SCRIPT
       - name: Bump version and changelog reproducibly
         env:
           RELEASE_TIMESTAMP: ${{ steps.timestamp.outputs.release_timestamp }}
-        run: python3 scripts/release/prepare_release.py "$RELEASE_VERSION"
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" preflight-04 bash -euo pipefail <<'RELEASE_SCRIPT'
+          python3 scripts/release/prepare_release.py "$RELEASE_VERSION"
+          RELEASE_SCRIPT
       - name: Validate release inputs
-        run: bash scripts/release/preflight.sh "$RELEASE_VERSION"
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" preflight-05 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/preflight.sh "$RELEASE_VERSION"
+          RELEASE_SCRIPT
       - name: Record immutable commit
         id: identity
-        run: echo "commit_sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" preflight-06 bash -euo pipefail <<'RELEASE_SCRIPT'
+          echo "commit_sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+          RELEASE_SCRIPT
       - name: Plan candidate identity without creating a tag
         id: rc
-        run: bash scripts/release/allocate-rc.sh --dry-run "$RELEASE_VERSION" '${{ steps.identity.outputs.commit_sha }}'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" preflight-07 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/allocate-rc.sh --dry-run "$RELEASE_VERSION" '${{ steps.identity.outputs.commit_sha }}'
+          RELEASE_SCRIPT
+      - name: Upload sanitized release logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-logs-preflight-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-logs/
+          if-no-files-found: ignore
 
   package:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Package and attest candidate
-    needs: preflight
+    needs: [select_version, preflight]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -102,34 +176,52 @@ jobs:
       - name: Recreate exact candidate commit
         env:
           RELEASE_TIMESTAMP: ${{ needs.preflight.outputs.release_timestamp }}
-        run: python3 scripts/release/prepare_release.py "$RELEASE_VERSION" '${{ needs.preflight.outputs.commit_sha }}'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" package-01 bash -euo pipefail <<'RELEASE_SCRIPT'
+          python3 scripts/release/prepare_release.py "$RELEASE_VERSION" '${{ needs.preflight.outputs.commit_sha }}'
+          RELEASE_SCRIPT
       - name: Install pinned Rust toolchains
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" package-02 bash -euo pipefail <<'RELEASE_SCRIPT'
           rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
           rustup toolchain install "$RUSTDOC_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_VERSION"
+          RELEASE_SCRIPT
       - name: Install pinned SBOM generator
-        run: cargo install cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION" --locked
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" package-03 bash -euo pipefail <<'RELEASE_SCRIPT'
+          cargo install cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION" --locked
+          RELEASE_SCRIPT
       - name: Create candidate before any test runs
         id: package
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" package-04 bash -euo pipefail <<'RELEASE_SCRIPT'
           mkdir '${{ runner.temp }}/candidate'
           bash scripts/release/package-candidate.sh \
             "$RELEASE_VERSION" \
             '${{ needs.preflight.outputs.rc_tag }}' \
             '${{ needs.preflight.outputs.commit_sha }}' \
             '${{ runner.temp }}/candidate'
+          RELEASE_SCRIPT
       - name: Name this attempt's candidate artifact
         id: artifact
-        run: echo "name=alternator-client-${{ needs.preflight.outputs.rc_tag }}-attempt-${{ github.run_attempt }}" >>"$GITHUB_OUTPUT"
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" package-05 bash -euo pipefail <<'RELEASE_SCRIPT'
+          echo "name=alternator-client-${{ needs.preflight.outputs.rc_tag }}-attempt-${{ github.run_attempt }}" >>"$GITHUB_OUTPUT"
+          RELEASE_SCRIPT
       - name: Require deterministic regeneration on rerun
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          bash scripts/release/compare-previous-candidate.sh
-          '${{ runner.temp }}/candidate'
-          '${{ steps.artifact.outputs.name }}'
-          'alternator-client-${{ needs.preflight.outputs.rc_tag }}-attempt-'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" package-06 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/compare-previous-candidate.sh '${{ runner.temp }}/candidate' '${{ steps.artifact.outputs.name }}' 'alternator-client-${{ needs.preflight.outputs.rc_tag }}-attempt-'
+          RELEASE_SCRIPT
       - name: Upload immutable candidate artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -138,10 +230,19 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 90
+      - name: Upload sanitized release logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-logs-package-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-logs/
+          if-no-files-found: ignore
 
   attest_candidate:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Attest candidate provenance
-    needs: [preflight, package]
+    needs: [select_version, preflight, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -167,8 +268,10 @@ jobs:
           predicate-path: ${{ runner.temp }}/candidate/alternator-client-${{ env.RELEASE_VERSION }}.cdx.json
 
   portable:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Portable (${{ matrix.target }})
-    needs: [preflight, package, attest_candidate]
+    needs: [select_version, preflight, package, attest_candidate]
     strategy:
       fail-fast: false
       matrix:
@@ -190,30 +293,47 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - name: Verify and extract candidate
         id: candidate
-        run: >-
-          bash scripts/release/verify-candidate.sh
-          '${{ runner.temp }}/candidate'
-          '${{ runner.temp }}/extract'
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.rc_tag }}'
-          '${{ needs.preflight.outputs.commit_sha }}'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" portable-01 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/verify-candidate.sh '${{ runner.temp }}/candidate' '${{ runner.temp }}/extract' "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}'
+          RELEASE_SCRIPT
       - name: Install pinned Rust toolchains
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" portable-02 bash -euo pipefail <<'RELEASE_SCRIPT'
           rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
           rustup toolchain install "$RUSTDOC_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_VERSION"
+          RELEASE_SCRIPT
       - name: Assert native host
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" portable-03 bash -euo pipefail <<'RELEASE_SCRIPT'
           test "$(rustc -vV | sed -n 's/^host: //p')" = '${{ matrix.target }}'
+          RELEASE_SCRIPT
       - name: Test extracted candidate
         working-directory: ${{ steps.candidate.outputs.package_dir }}
         env:
           EXPECTED_RUST_HOST: ${{ matrix.target }}
-        run: CARGO='cargo --locked' make test-portable
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" portable-04 bash -euo pipefail <<'RELEASE_SCRIPT'
+          CARGO='cargo --locked' make test-portable
+          RELEASE_SCRIPT
+      - name: Upload sanitized release logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-logs-portable-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-logs/
+          if-no-files-found: ignore
 
   static_candidate:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Static checks (candidate)
-    needs: [preflight, package, attest_candidate]
+    needs: [select_version, preflight, package, attest_candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -231,24 +351,38 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - name: Verify and extract candidate
         id: candidate
-        run: >-
-          bash scripts/release/verify-candidate.sh
-          '${{ runner.temp }}/candidate'
-          '${{ runner.temp }}/extract'
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.rc_tag }}'
-          '${{ needs.preflight.outputs.commit_sha }}'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" static_candidate-01 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/verify-candidate.sh '${{ runner.temp }}/candidate' '${{ runner.temp }}/extract' "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}'
+          RELEASE_SCRIPT
       - name: Install pinned Rust with lint components
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" static_candidate-02 bash -euo pipefail <<'RELEASE_SCRIPT'
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy --no-self-update
           rustup default "$RUST_VERSION"
+          RELEASE_SCRIPT
       - name: Run shared static checks on extracted candidate
         working-directory: ${{ steps.candidate.outputs.package_dir }}
-        run: CARGO='cargo --locked' make static-checks
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" static_candidate-03 bash -euo pipefail <<'RELEASE_SCRIPT'
+          CARGO='cargo --locked' make static-checks
+          RELEASE_SCRIPT
+      - name: Upload sanitized release logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-logs-static_candidate-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-logs/
+          if-no-files-found: ignore
 
   security_candidate:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Dependency security and policy (candidate)
-    needs: [preflight, package, attest_candidate]
+    needs: [select_version, preflight, package, attest_candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -266,26 +400,40 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - name: Verify and extract candidate
         id: candidate
-        run: >-
-          bash scripts/release/verify-candidate.sh
-          '${{ runner.temp }}/candidate'
-          '${{ runner.temp }}/extract'
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.rc_tag }}'
-          '${{ needs.preflight.outputs.commit_sha }}'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" security_candidate-01 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/verify-candidate.sh '${{ runner.temp }}/candidate' '${{ runner.temp }}/extract' "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}'
+          RELEASE_SCRIPT
       - name: Install pinned Rust and security tools
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" security_candidate-02 bash -euo pipefail <<'RELEASE_SCRIPT'
           rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
           rustup default "$RUST_VERSION"
           cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
           cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
+          RELEASE_SCRIPT
       - name: Audit extracted candidate
         working-directory: ${{ steps.candidate.outputs.package_dir }}
-        run: make security-checks
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" security_candidate-03 bash -euo pipefail <<'RELEASE_SCRIPT'
+          make security-checks
+          RELEASE_SCRIPT
+      - name: Upload sanitized release logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-logs-security_candidate-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-logs/
+          if-no-files-found: ignore
 
   packaging_candidate:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Publication and compatibility (candidate)
-    needs: [preflight, package, attest_candidate]
+    needs: [select_version, preflight, package, attest_candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -303,37 +451,58 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - name: Verify and extract candidate
         id: candidate
-        run: >-
-          bash scripts/release/verify-candidate.sh
-          '${{ runner.temp }}/candidate'
-          '${{ runner.temp }}/extract'
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.rc_tag }}'
-          '${{ needs.preflight.outputs.commit_sha }}'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" packaging_candidate-01 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/verify-candidate.sh '${{ runner.temp }}/candidate' '${{ runner.temp }}/extract' "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}'
+          RELEASE_SCRIPT
       - name: Install pinned Rust and compatibility tool
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" packaging_candidate-02 bash -euo pipefail <<'RELEASE_SCRIPT'
           rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
           rustup default "$RUST_VERSION"
           cargo install cargo-semver-checks --version "$CARGO_SEMVER_CHECKS_VERSION" --locked
+          RELEASE_SCRIPT
       - name: Inspect exact package contents
         working-directory: ${{ steps.candidate.outputs.package_dir }}
         env:
           CANDIDATE_CRATE: ${{ runner.temp }}/candidate/alternator-client-${{ env.RELEASE_VERSION }}.crate
-        run: bash scripts/release/inspect-package.sh "$RELEASE_VERSION" "$CANDIDATE_CRATE"
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" packaging_candidate-03 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/inspect-package.sh "$RELEASE_VERSION" "$CANDIDATE_CRATE"
+          RELEASE_SCRIPT
       - name: Prepare extracted source for Cargo publication validation
         working-directory: ${{ steps.candidate.outputs.package_dir }}
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" packaging_candidate-04 bash -euo pipefail <<'RELEASE_SCRIPT'
           mv Cargo.toml.orig Cargo.toml
           rm -f .cargo_vcs_info.json
+          RELEASE_SCRIPT
       - name: Run publication dry-run and SemVer check
         working-directory: ${{ steps.candidate.outputs.package_dir }}
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" packaging_candidate-05 bash -euo pipefail <<'RELEASE_SCRIPT'
           CARGO='cargo --locked' make package-dry-run
           make semver-check
 
+          RELEASE_SCRIPT
+      - name: Upload sanitized release logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-logs-packaging_candidate-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-logs/
+          if-no-files-found: ignore
+
   scylla:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Scylla (${{ matrix.arch }}, ${{ matrix.scylla }})
-    needs: [preflight, package, attest_candidate]
+    needs: [select_version, preflight, package, attest_candidate]
     strategy:
       fail-fast: false
       matrix:
@@ -355,26 +524,33 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - name: Verify and extract candidate
         id: candidate
-        run: >-
-          bash scripts/release/verify-candidate.sh
-          '${{ runner.temp }}/candidate'
-          '${{ runner.temp }}/extract'
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.rc_tag }}'
-          '${{ needs.preflight.outputs.commit_sha }}'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" scylla-01 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/verify-candidate.sh '${{ runner.temp }}/candidate' '${{ runner.temp }}/extract' "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}'
+          RELEASE_SCRIPT
       - name: Install pinned Rust
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" scylla-02 bash -euo pipefail <<'RELEASE_SCRIPT'
           rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
           rustup default "$RUST_VERSION"
+          RELEASE_SCRIPT
       - name: Assert native host
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" scylla-03 bash -euo pipefail <<'RELEASE_SCRIPT'
           test "$(rustc -vV | sed -n 's/^host: //p')" = '${{ matrix.target }}'
+          RELEASE_SCRIPT
       - name: Install pinned scylla-ccm
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" scylla-04 bash -euo pipefail <<'RELEASE_SCRIPT'
           python3 -m venv "$RUNNER_TEMP/ccm-venv"
           "$RUNNER_TEMP/ccm-venv/bin/pip" install \
             "https://github.com/scylladb/scylla-ccm/archive/$CCM_COMMIT.zip"
           echo "$RUNNER_TEMP/ccm-venv/bin" >>"$GITHUB_PATH"
+          RELEASE_SCRIPT
       - name: Run complete Scylla suite on extracted candidate
         working-directory: ${{ steps.candidate.outputs.package_dir }}
         env:
@@ -382,26 +558,42 @@ jobs:
           SCYLLA_ARCH: ${{ matrix.arch }}
           ALTERNATOR_HTTP_COMPRESSION: ${{ matrix.alternator_http_compression }}
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" scylla-05 bash -euo pipefail <<'RELEASE_SCRIPT'
           CARGO='cargo --locked' make test-server \
             SCYLLA_ALTERNATOR_HTTP_COMPRESSION="$ALTERNATOR_HTTP_COMPRESSION"
           CARGO='cargo --locked' make test-ccm
 
+          RELEASE_SCRIPT
+      - name: Upload sanitized release logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-logs-scylla-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-logs/
+          if-no-files-found: ignore
+
   portable_gate:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Portable gate
     if: ${{ always() }}
-    needs: portable
+    needs: [select_version, portable]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
       - name: Require every portable matrix cell
         env:
           RESULT: ${{ needs.portable.result }}
-        run: test "$RESULT" = success
+        run: |
+          test "$RESULT" = success
 
   static_release_gate:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Static, security, and packaging gate
     if: ${{ always() }}
-    needs: [static_candidate, security_candidate, packaging_candidate]
+    needs: [select_version, static_candidate, security_candidate, packaging_candidate]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
@@ -415,22 +607,28 @@ jobs:
           test "$SECURITY_RESULT" = success
           test "$PACKAGING_RESULT" = success
 
+
   scylla_gate:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Scylla gate
     if: ${{ always() }}
-    needs: scylla
+    needs: [select_version, scylla]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
       - name: Require every Scylla matrix cell
         env:
           RESULT: ${{ needs.scylla.result }}
-        run: test "$RESULT" = success
+        run: |
+          test "$RESULT" = success
 
   evidence:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Preserve test evidence
     if: ${{ always() && needs.package.result == 'success' }}
-    needs: [preflight, package, portable_gate, static_release_gate, scylla_gate]
+    needs: [select_version, preflight, package, portable_gate, static_release_gate, scylla_gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -450,15 +648,18 @@ jobs:
           PORTABLE_RESULT: ${{ needs.portable_gate.result }}
           STATIC_RESULT: ${{ needs.static_release_gate.result }}
           SCYLLA_RESULT: ${{ needs.scylla_gate.result }}
-        run: >-
-          bash scripts/release/create-evidence.sh
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.rc_tag }}'
-          '${{ needs.preflight.outputs.commit_sha }}'
-          test-evidence.json
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" evidence-01 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/create-evidence.sh "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}' test-evidence.json
+          RELEASE_SCRIPT
       - name: Name evidence artifact
         id: identity
-        run: echo "artifact_name=release-evidence-${{ needs.preflight.outputs.rc_tag }}-attempt-${{ github.run_attempt }}" >>"$GITHUB_OUTPUT"
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" evidence-02 bash -euo pipefail <<'RELEASE_SCRIPT'
+          echo "artifact_name=release-evidence-${{ needs.preflight.outputs.rc_tag }}-attempt-${{ github.run_attempt }}" >>"$GITHUB_OUTPUT"
+          RELEASE_SCRIPT
       - name: Upload test evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -472,14 +673,27 @@ jobs:
           STATIC_RESULT: ${{ needs.static_release_gate.result }}
           SCYLLA_RESULT: ${{ needs.scylla_gate.result }}
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" evidence-03 bash -euo pipefail <<'RELEASE_SCRIPT'
           test "$PORTABLE_RESULT" = success
           test "$STATIC_RESULT" = success
           test "$SCYLLA_RESULT" = success
 
+          RELEASE_SCRIPT
+      - name: Upload sanitized release logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-logs-evidence-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-logs/
+          if-no-files-found: ignore
+
   final_gate:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Final release gate
     if: ${{ always() }}
-    needs: [portable_gate, static_release_gate, scylla_gate, evidence]
+    needs: [select_version, portable_gate, static_release_gate, scylla_gate, evidence]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
@@ -495,9 +709,12 @@ jobs:
           test "$SCYLLA_RESULT" = success
           test "$EVIDENCE_RESULT" = success
 
+
   publish:
+    env:
+      RELEASE_VERSION: ${{ needs.select_version.outputs.version }}
     name: Approve, sign, publish, and finalize release
-    needs: [preflight, package, evidence, final_gate]
+    needs: [select_version, preflight, package, evidence, final_gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
@@ -514,30 +731,35 @@ jobs:
       - name: Recreate exact tested commit
         env:
           RELEASE_TIMESTAMP: ${{ needs.preflight.outputs.release_timestamp }}
-        run: python3 scripts/release/prepare_release.py "$RELEASE_VERSION" '${{ needs.preflight.outputs.commit_sha }}'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-01 bash -euo pipefail <<'RELEASE_SCRIPT'
+          python3 scripts/release/prepare_release.py "$RELEASE_VERSION" '${{ needs.preflight.outputs.commit_sha }}'
+          RELEASE_SCRIPT
       - name: Download tested candidate
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: ${{ needs.package.outputs.artifact_name }}
           path: ${{ runner.temp }}/candidate
       - name: Verify candidate identity
-        run: >-
-          bash scripts/release/verify-candidate.sh
-          '${{ runner.temp }}/candidate'
-          '${{ runner.temp }}/extract'
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.rc_tag }}'
-          '${{ needs.preflight.outputs.commit_sha }}'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-02 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/verify-candidate.sh '${{ runner.temp }}/candidate' '${{ runner.temp }}/extract' "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}'
+          RELEASE_SCRIPT
       - name: Install pinned Rust
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-03 bash -euo pipefail <<'RELEASE_SCRIPT'
           rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
           rustup default "$RUST_VERSION"
+          RELEASE_SCRIPT
       - name: Repackage immutable RC and compare bytes
-        run: >-
-          bash scripts/release/repackage-and-compare.sh
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.commit_sha }}'
-          '${{ runner.temp }}/candidate/alternator-client-${{ env.RELEASE_VERSION }}.crate'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-04 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/repackage-and-compare.sh "$RELEASE_VERSION" '${{ needs.preflight.outputs.commit_sha }}' '${{ runner.temp }}/candidate/alternator-client-${{ env.RELEASE_VERSION }}.crate'
+          RELEASE_SCRIPT
       - name: Download test evidence
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -547,42 +769,44 @@ jobs:
         env:
           RELEASE_GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           RELEASE_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: python3 scripts/release/signing.py configure
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-05 bash -euo pipefail <<'RELEASE_SCRIPT'
+          python3 scripts/release/signing.py configure
+          RELEASE_SCRIPT
       - name: Sign the verified candidate tag
         env:
           RELEASE_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          bash scripts/release/allocate-rc.sh
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.commit_sha }}'
-          '${{ needs.preflight.outputs.rc_tag }}'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-06 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/allocate-rc.sh "$RELEASE_VERSION" '${{ needs.preflight.outputs.commit_sha }}' '${{ needs.preflight.outputs.rc_tag }}'
+          RELEASE_SCRIPT
       - name: Query registry idempotently
         id: registry
-        run: >-
-          bash scripts/release/registry-state.sh
-          alternator-client
-          "$RELEASE_VERSION"
-          '${{ runner.temp }}/candidate/alternator-client-${{ env.RELEASE_VERSION }}.crate'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-07 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/registry-state.sh alternator-client "$RELEASE_VERSION" '${{ runner.temp }}/candidate/alternator-client-${{ env.RELEASE_VERSION }}.crate'
+          RELEASE_SCRIPT
       - name: Refuse to publish a superseded RC
         if: ${{ steps.registry.outputs.state == 'absent' }}
-        run: >-
-          bash scripts/release/assert-latest-rc.sh
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.rc_tag }}'
-          '${{ needs.preflight.outputs.commit_sha }}'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-08 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/assert-latest-rc.sh "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}'
+          RELEASE_SCRIPT
       - name: Prepare and verify GitHub draft before registry publication
         if: ${{ steps.registry.outputs.state == 'absent' }}
         env:
           RELEASE_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          bash scripts/release/finalize-release.sh prepare
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.rc_tag }}'
-          '${{ needs.preflight.outputs.commit_sha }}'
-          '${{ runner.temp }}/candidate'
-          '${{ runner.temp }}/evidence/test-evidence.json'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-09 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/finalize-release.sh prepare "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}' '${{ runner.temp }}/candidate' '${{ runner.temp }}/evidence/test-evidence.json'
+          RELEASE_SCRIPT
       - name: Obtain short-lived crates.io credential
         if: ${{ steps.registry.outputs.state == 'absent' && steps.registry.outputs.crate_exists == 'true' }}
         id: auth
@@ -593,6 +817,8 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_BOOTSTRAP_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-10 bash -euo pipefail <<'RELEASE_SCRIPT'
           test "$RELEASE_VERSION" = 1.0.0
           if [[ -z "$CARGO_REGISTRY_TOKEN" ]]; then
             echo 'Set CRATES_IO_BOOTSTRAP_TOKEN in the release environment for the first publication.' >&2
@@ -601,33 +827,46 @@ jobs:
           bash scripts/release/publish-and-verify.sh \
             '${{ github.workspace }}' "$RELEASE_VERSION" \
             '${{ runner.temp }}/candidate/alternator-client-${{ env.RELEASE_VERSION }}.crate'
+          RELEASE_SCRIPT
       - name: Publish and verify registry bytes
         if: ${{ steps.registry.outputs.state == 'absent' && steps.registry.outputs.crate_exists == 'true' }}
         id: publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          bash scripts/release/publish-and-verify.sh
-          '${{ github.workspace }}'
-          "$RELEASE_VERSION"
-          '${{ runner.temp }}/candidate/alternator-client-${{ env.RELEASE_VERSION }}.crate'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-11 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/publish-and-verify.sh '${{ github.workspace }}' "$RELEASE_VERSION" '${{ runner.temp }}/candidate/alternator-client-${{ env.RELEASE_VERSION }}.crate'
+          RELEASE_SCRIPT
       - name: Confirm recovered publication
         if: ${{ steps.registry.outputs.state == 'exact' }}
-        run: echo 'crates.io already serves the exact tested candidate; resuming finalization.'
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-12 bash -euo pipefail <<'RELEASE_SCRIPT'
+          echo 'crates.io already serves the exact tested candidate; resuming finalization.'
+          RELEASE_SCRIPT
 
       - name: Finalize only after registry byte verification
         env:
           RELEASE_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          bash scripts/release/finalize-release.sh publish
-          "$RELEASE_VERSION"
-          '${{ needs.preflight.outputs.rc_tag }}'
-          '${{ needs.preflight.outputs.commit_sha }}'
-          '${{ runner.temp }}/candidate'
-          '${{ runner.temp }}/evidence/test-evidence.json'
-
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-13 bash -euo pipefail <<'RELEASE_SCRIPT'
+          bash scripts/release/finalize-release.sh publish "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}' '${{ runner.temp }}/candidate' '${{ runner.temp }}/evidence/test-evidence.json'
+          RELEASE_SCRIPT
       - name: Remove temporary release signing files
         if: always() && env.RELEASE_SIGNING_DIR != ''
-        run: python3 scripts/release/signing.py cleanup
+        run: |
+          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-14 bash -euo pipefail <<'RELEASE_SCRIPT'
+          python3 scripts/release/signing.py cleanup
+          RELEASE_SCRIPT
+      - name: Upload sanitized release logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-logs-publish-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-logs/
+          if-no-files-found: ignore

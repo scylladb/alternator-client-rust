@@ -1,0 +1,5 @@
+# Every reported filename must match this single union of support paths.
+omit-from-release-notes:
+  - changed-files:
+      - all-globs-to-all-files:
+          - '{.github/RELEASE_NOTES.md,.github/labeler.yml,.github/scripts/release-notes-guard.cjs,.github/tests/**,.github/package.json,.github/package-lock.json,.github/workflows/ci.yml,.github/workflows/maintenance.yml,.github/workflows/label-release-notes.yml,docs/**,tests/**,README.md,scripts/release/SIGNING.md,.gitignore,.editorconfig,renovate.json}'
