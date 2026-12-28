@@ -49,6 +49,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(recreate['env']['RELEASE_TIMESTAMP'],
                                  '${{ needs.preflight.outputs.release_timestamp }}')
 
+    def test_publication_uses_only_trusted_publishing(self):
+        steps = self.jobs['publish']['steps']
+        auth = next(s for s in steps if s.get('id') == 'auth')
+        self.assertTrue(auth['uses'].startswith('rust-lang/crates-io-auth-action@'))
+        self.assertEqual(auth['if'], "${{ steps.registry.outputs.state == 'absent' }}")
+        publishers = [s for s in steps if 'publish-and-verify.sh' in s.get('run', '')]
+        self.assertEqual(len(publishers), 1)
+        self.assertEqual(publishers[0]['if'], auth['if'])
+        self.assertEqual(publishers[0]['env']['CARGO_REGISTRY_TOKEN'], '${{ steps.auth.outputs.token }}')
+
     def test_publication_approval_follows_all_candidate_gates(self):
         self.assertIn('final_gate', self.jobs['publish']['needs'])
         self.assertIn('evidence', self.jobs['publish']['needs'])

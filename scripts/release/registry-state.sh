@@ -41,11 +41,9 @@ index_body=$(mktemp)
 index_status=$(curl -A "$user_agent" -sS -H 'Cache-Control: no-cache' \
     -o "$index_body" -w '%{http_code}' "https://index.crates.io/$index_path")
 
-crate_exists=false
 state=absent
 registry_sha=
 if [[ "$index_status" == 200 ]]; then
-    crate_exists=true
     registry_records=$(jq -c --arg version "$version" 'select(.vers == $version)' "$index_body")
     registry_count=$(printf '%s\n' "$registry_records" | awk 'NF { count++ } END { print count + 0 }')
     [[ "$registry_count" -le 1 ]] || {
@@ -67,7 +65,7 @@ if [[ "$index_status" == 200 ]]; then
             state=conflict
         fi
     fi
-elif [[ "$index_status" != 404 ]]; then
+else
     echo "sparse index returned HTTP $index_status" >&2
     exit 1
 fi
@@ -90,7 +88,6 @@ elif [[ "$state" == conflict ]]; then
 fi
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-    echo "crate_exists=$crate_exists" >>"$GITHUB_OUTPUT"
     echo "state=$state" >>"$GITHUB_OUTPUT"
     echo "registry_sha256=$registry_sha" >>"$GITHUB_OUTPUT"
 fi
