@@ -814,42 +814,25 @@ jobs:
           bash scripts/release/finalize-release.sh prepare "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}' '${{ runner.temp }}/candidate' '${{ runner.temp }}/evidence/test-evidence.json'
           RELEASE_SCRIPT
       - name: Obtain short-lived crates.io credential
-        if: ${{ steps.registry.outputs.state == 'absent' && steps.registry.outputs.crate_exists == 'true' }}
+        if: ${{ steps.registry.outputs.state == 'absent' }}
         id: auth
         uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
-      - name: Bootstrap unclaimed 1.0.0 and verify registry bytes
-        if: ${{ steps.registry.outputs.state == 'absent' && steps.registry.outputs.crate_exists == 'false' }}
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_BOOTSTRAP_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
-          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-10 bash -euo pipefail <<'RELEASE_SCRIPT'
-          test "$RELEASE_VERSION" = 1.0.0
-          if [[ -z "$CARGO_REGISTRY_TOKEN" ]]; then
-            echo 'Set CRATES_IO_BOOTSTRAP_TOKEN in the release environment for the first publication.' >&2
-            exit 1
-          fi
-          bash scripts/release/publish-and-verify.sh \
-            '${{ github.workspace }}' "$RELEASE_VERSION" \
-            '${{ runner.temp }}/candidate/alternator-client-${{ env.RELEASE_VERSION }}.crate'
-          RELEASE_SCRIPT
       - name: Publish and verify registry bytes
-        if: ${{ steps.registry.outputs.state == 'absent' && steps.registry.outputs.crate_exists == 'true' }}
+        if: ${{ steps.registry.outputs.state == 'absent' }}
         id: publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           GH_TOKEN: ${{ github.token }}
         run: |
           export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
-          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-11 bash -euo pipefail <<'RELEASE_SCRIPT'
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-10 bash -euo pipefail <<'RELEASE_SCRIPT'
           bash scripts/release/publish-and-verify.sh '${{ github.workspace }}' "$RELEASE_VERSION" '${{ runner.temp }}/candidate/alternator-client-${{ env.RELEASE_VERSION }}.crate'
           RELEASE_SCRIPT
       - name: Confirm recovered publication
         if: ${{ steps.registry.outputs.state == 'exact' }}
         run: |
           export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
-          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-12 bash -euo pipefail <<'RELEASE_SCRIPT'
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-11 bash -euo pipefail <<'RELEASE_SCRIPT'
           echo 'crates.io already serves the exact tested candidate; resuming finalization.'
           RELEASE_SCRIPT
 
@@ -859,14 +842,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
-          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-13 bash -euo pipefail <<'RELEASE_SCRIPT'
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-12 bash -euo pipefail <<'RELEASE_SCRIPT'
           bash scripts/release/finalize-release.sh publish "$RELEASE_VERSION" '${{ needs.preflight.outputs.rc_tag }}' '${{ needs.preflight.outputs.commit_sha }}' '${{ runner.temp }}/candidate' '${{ runner.temp }}/evidence/test-evidence.json'
           RELEASE_SCRIPT
       - name: Remove temporary release signing files
         if: always() && env.RELEASE_SIGNING_DIR != ''
         run: |
           export RELEASE_LOG_DIR="$RUNNER_TEMP/release-logs"
-          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-14 bash -euo pipefail <<'RELEASE_SCRIPT'
+          python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-13 bash -euo pipefail <<'RELEASE_SCRIPT'
           python3 scripts/release/signing.py cleanup
           RELEASE_SCRIPT
       - name: Upload sanitized release logs

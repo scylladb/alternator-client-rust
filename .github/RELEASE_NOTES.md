@@ -40,8 +40,8 @@ The native changelog prefix remains tied to the tested candidate. An empty
 `Unreleased` section is allowed; generated PR notes provide the release details.
 
 Repository administrators must keep the existing `release` environment's
-reviewer restrictions, signing secrets, crates.io trusted publishing, and
-bootstrap token configuration. This change does not modify repository settings
+reviewer restrictions and signing secrets. Keep crates.io Trusted Publishing
+bound to that environment. This change does not modify repository settings
 or publish any release.
 
 The SemVer gate compares the current public API against the latest non-yanked

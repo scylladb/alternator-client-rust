@@ -34,10 +34,7 @@ Complete these settings before dispatching a release:
    `scylladb-publisher`. Never upload the primary private key. Delete duplicate
    repository secrets after verifying the environment copies; ensure no
    organization secret exposes these credentials to this repository.
-5. For the first publication only, store a short-lived crates.io token in
-   **`release`** as `CRATES_IO_BOOTSTRAP_TOKEN`. Limit it to `publish-new` for
-   `alternator-client`. Revoke and delete it immediately after bootstrap.
-   Subsequent releases use OIDC; no persistent crates.io token is needed.
+5. Configure [Trusted Publishing](#trusted-publishing) for the existing crate.
 
 The former `crates-io` environment is unused. If a trusted publisher already
 exists, change its environment binding to `release` before the next dispatch.
@@ -52,14 +49,13 @@ and [deployment environments](https://docs.github.com/en/actions/reference/workf
 
 Merge the release content through normal reviewed PRs. Add notes under
 `## [Unreleased]` in `CHANGELOG.md`; do not manually bump the version. For a new
-version, an empty Unreleased section is rejected. The existing `1.0.0` section
-can be used for the initial publication, with its date updated by the pipeline.
-Release versions cannot decrease.
+version, an empty Unreleased section is rejected. Release versions cannot
+decrease.
 
 Dispatch from Actions, or run:
 
 ```sh
-gh workflow run release.yml --ref main -f version=1.1.0
+gh workflow run release.yml --ref main -f release-version=1.1.0
 ```
 
 Dispatch starts verification. It does not approve release credentials.
@@ -142,16 +138,13 @@ the five compression interoperability cases. They run against 2026.1;
 portable compression coverage runs on every target. Both server versions run
 the complete CCM routing and load-balancing suite.
 
-## Initial publication and Trusted Publishing
+## Trusted Publishing
 
-crates.io requires a crate to exist before a trusted publisher can be added.
-The approved release job therefore publishes an unclaimed `alternator-client`
-`1.0.0` using `CRATES_IO_BOOTSTRAP_TOKEN` from the `release` environment. A
-missing token stops publication; the workflow never asks for local publishing.
-An existing claimed name without `1.0.0` is rejected by preflight.
+The approved release job obtains a short-lived crates.io token through GitHub
+OIDC when the candidate version is absent. If the crate itself is missing
+from the index, the release stops.
 
-After the exact `1.0.0` bytes are visible, revoke and delete the bootstrap token.
-On crates.io, add a trusted publisher with:
+Configure the trusted publisher for `alternator-client` on crates.io:
 
 - owner: `scylladb`;
 - repository: `alternator-client-rust`;
