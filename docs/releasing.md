@@ -49,14 +49,13 @@ and [deployment environments](https://docs.github.com/en/actions/reference/workf
 
 Merge the release content through normal reviewed PRs. Add notes under
 `## [Unreleased]` in `CHANGELOG.md`; do not manually bump the version. For a new
-version, an empty Unreleased section is rejected. The existing `1.0.0` section
-can be used for the initial publication, with its date updated by the pipeline.
-Release versions cannot decrease.
+version, an empty Unreleased section is rejected. Release versions cannot
+decrease.
 
 Dispatch from Actions, or run:
 
 ```sh
-gh workflow run release.yml --ref main -f version=1.1.0
+gh workflow run release.yml --ref main -f release-version=1.1.0
 ```
 
 Dispatch starts verification. It does not approve release credentials.
