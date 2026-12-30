@@ -726,6 +726,7 @@ jobs:
       - name: Check out release preparation code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Recreate exact tested commit
@@ -774,6 +775,11 @@ jobs:
           python3 "$GITHUB_WORKSPACE/scripts/release/capture.py" publish-05 bash -euo pipefail <<'RELEASE_SCRIPT'
           python3 scripts/release/signing.py configure
           RELEASE_SCRIPT
+      # After signing.py configure, which sets GIT_CONFIG_GLOBAL; the token stays in the environment.
+      - name: Log in to Git for the tag pushes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh auth setup-git
       - name: Sign the verified candidate tag
         env:
           RELEASE_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
